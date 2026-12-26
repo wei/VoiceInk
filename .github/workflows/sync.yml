@@ -177,16 +177,52 @@ jobs:
             echo "target=$TARGET_SHA" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Select Xcode 27 (latest available)
+      - name: Select Xcode 27 and ensure MetalToolchain
         run: |
-          XCODE_PATH=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
-          if [ -z "$XCODE_PATH" ]; then
+          XCODE_LIST=$(python3 - <<'PY'
+          import glob, os, re
+          seen = set()
+          items = []
+          for p in glob.glob("/Applications/Xcode_27*.app"):
+              real = os.path.realpath(p)
+              if real in seen:
+                  continue
+              seen.add(real)
+              m = re.findall(r"\d+", os.path.basename(real))
+              items.append((tuple(int(x) for x in m), real))
+          for _, real in sorted(items, reverse=True):
+              print(real)
+          PY
+          )
+          if [ -z "$XCODE_LIST" ]; then
             echo "::error::No Xcode 27.x found on this runner"
             exit 1
           fi
-          echo "Using: $XCODE_PATH"
-          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
+
+          SELECTED=""
+          while IFS= read -r XCODE_PATH; do
+            [ -n "$XCODE_PATH" ] || continue
+            echo "Trying: $XCODE_PATH"
+            sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
+            if xcrun metal --version >/dev/null 2>&1; then
+              SELECTED="$XCODE_PATH"
+              break
+            fi
+            echo "MetalToolchain missing for $XCODE_PATH; attempting download..."
+            if xcodebuild -downloadComponent MetalToolchain && xcrun metal --version >/dev/null 2>&1; then
+              SELECTED="$XCODE_PATH"
+              break
+            fi
+          done <<< "$XCODE_LIST"
+
+          if [ -z "$SELECTED" ]; then
+            echo "::error::No Xcode 27.x with working MetalToolchain available"
+            exit 1
+          fi
+
+          echo "Using: $SELECTED"
           xcodebuild -version
+          xcrun metal --version
 
       - name: Cache whisper.cpp XCFramework
         uses: actions/cache@v6
